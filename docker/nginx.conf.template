@@ -1,0 +1,74 @@
+# Rendered at container start by the nginx image's envsubst step (/etc/nginx/templates):
+# ${API_UPSTREAM}, ${OLLAMA_UPSTREAM} and ${NGINX_RESOLVER} come from the environment
+# (defaults in the Dockerfile). Other $variables are nginx's own and are left untouched.
+# Only the session cookie goes to the API: cookies are shared by every app on the same host
+# (all localhost ports in development), and the API has no use for the others.
+map $http_cookie $api_session_cookie {
+  "~(?:^|;\s*)(?<session>(?:__Host-)?chess_session=[^;]+)" $session;
+  default "";
+}
+
+server {
+  listen 8080;
+  # Same reason: other localhost apps' cookies can exceed the default 8 KB header buffers.
+  large_client_header_buffers 4 64k;
+  server_name _;
+  root /usr/share/nginx/html;
+
+  # .wasm must be served as application/wasm for streaming compilation.
+  include /etc/nginx/mime.types;
+  types { application/wasm wasm; }
+
+  gzip on;
+  gzip_types text/css application/javascript application/json application/wasm image/svg+xml;
+
+  add_header X-Content-Type-Options nosniff always;
+  add_header Referrer-Policy strict-origin-when-cross-origin always;
+  # Uncomment to enable multi-threaded Stockfish (SharedArrayBuffer). See architecture.md §11.
+  # add_header Cross-Origin-Opener-Policy same-origin always;
+  # add_header Cross-Origin-Embedder-Policy require-corp always;
+
+  location = /healthz { access_log off; return 200 "ok\n"; }
+
+  # Upstreams are resolved per request (variables + resolver), so nginx still starts when the
+  # API or Ollama is absent (plain `docker run` of this image): those routes answer 502 and the
+  # app keeps working anonymously, without history or explanations.
+  resolver ${NGINX_RESOLVER} valid=30s ipv6=off;
+
+  # Accounts + history API (same origin: SameSite=Strict cookies, no CORS needed).
+  location /api/ {
+    set $api_upstream http://${API_UPSTREAM};
+    proxy_pass $api_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Cookie $api_session_cookie;
+    client_max_body_size 9m;
+  }
+
+  # Optional local LLM (Ollama, Compose profile "llm"). The /ollama prefix is stripped.
+  # Origin is removed because Ollama rejects browser origins it was not told about
+  # (OLLAMA_ORIGINS); behind this same-origin proxy no CORS configuration is needed.
+  location /ollama/ {
+    # `set` must come first: `rewrite ... break` ends the rewrite phase, skipping any later `set`.
+    set $ollama_upstream http://${OLLAMA_UPSTREAM};
+    rewrite ^/ollama/(.*)$ /$1 break;
+    proxy_pass $ollama_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Host localhost;
+    proxy_set_header Origin "";
+    proxy_set_header Cookie "";
+    # Stream tokens as they are generated (NDJSON), and allow slow local models.
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    client_max_body_size 1m;
+  }
+
+  # Hashed assets and engine binaries: cache aggressively.
+  location /assets/ { expires 1y; add_header Cache-Control "public, immutable" always; }
+  location /engine/ { expires 30d; add_header Cache-Control "public" always; }
+
+  # SPA fallback.
+  location / { try_files $uri /index.html; }
+}

@@ -1,0 +1,82 @@
+# Full stack: static SPA (nginx) + accounts/history API (Fastify) + PostgreSQL.
+#   cp .env.example .env   # then set POSTGRES_PASSWORD
+#   docker compose up --build            -> http://localhost:8080
+#   docker compose --profile llm up -d   # also start a local Ollama (LLM explanations)
+# Only `web` publishes a port. The API and the database are reachable on the internal network only.
+services:
+  web:
+    build:
+      context: .
+      args:
+        VITE_ENGINE_FLAVOR: ${VITE_ENGINE_FLAVOR:-lite-single}
+        VITE_ENGINE_DEPTH: ${VITE_ENGINE_DEPTH:-16}
+        VITE_OLLAMA_BASE_URL: ${VITE_OLLAMA_BASE_URL:-/ollama}
+    ports:
+      - '8080:8080'
+    environment:
+      API_UPSTREAM: api:3000
+      OLLAMA_UPSTREAM: ${OLLAMA_UPSTREAM:-ollama:11434}
+    depends_on:
+      api:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp
+      # The envsubst entrypoint renders the nginx template here at start-up, as the unprivileged
+      # nginx user (uid 101): the tmpfs must belong to it, or no server block gets written.
+      - /etc/nginx/conf.d:uid=101,gid=101,mode=0755
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/healthz']
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  api:
+    build: ./server
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://chess:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/chess
+      RUN_MIGRATIONS: 'true'
+      # Origin(s) the browser uses to open the app: CSRF check and CORS allow-list.
+      ALLOWED_ORIGINS: ${APP_ORIGIN:-http://localhost:8080}
+      # Browsers accept Secure cookies on http://localhost; set false only for plain HTTP on another host.
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      TRUST_PROXY_HOPS: '1'
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-336}
+      LOG_LEVEL: ${API_LOG_LEVEL:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: chess
+      POSTGRES_DB: chess
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U chess -d chess']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Optional local LLM for move explanations. Not started by default:
+  #   docker compose --profile llm up -d && docker compose exec ollama ollama pull llama3.2:3b
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ['llm']
+    volumes:
+      - ollama:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  ollama:

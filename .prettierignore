@@ -1,0 +1,14 @@
+dist
+coverage
+node_modules
+public/engine
+src/infrastructure/opening/data/*.json
+package-lock.json
+
+# User-authored specification — never reformat
+requirements.md
+*.md
+server/dist
+server/coverage
+server/node_modules
+server/package-lock.json
