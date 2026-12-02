@@ -7,7 +7,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://chess-analysis-api.onrender.com/api/:path*"
+      "destination": "https://chess-analysis-api-bxqf.onrender.com/api/:path*"
     },
     { "source": "/((?!api/|assets/|engine/).*)", "destination": "/index.html" }
   ],
